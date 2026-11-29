@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>记点计时计价器</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
+body{padding:16px;margin:0;background:#1e1e1e;color:#fff;-webkit-tap-highlight-color:transparent}
+input,button{width:100%;padding:14px;font-size:18px;margin:8px 0;border-radius:10px;border:1px solid #444;background:#2c2c2c;color:#fff;outline:none}
+button{background:#2b78e4;color:white;border:none;font-weight:bold;transition:opacity 0.2s}
+button:active{opacity:0.7}
+button.danger{background:#e44b4b}
+button.green{background:#00b050}
+#log{background:#121212;padding:12px;min-height:160px;max-height:250px;overflow-y:auto;border-radius:10px;margin:12px 0;white-space:pre-wrap;font-size:15px;line-height:1.5;border:1px solid #333}
+.result{font-size:22px;font-weight:bold;color:#ff5252;padding:10px 0;text-align:center;background:#2c2c2c;border-radius:10px;margin-top:10px}
+.switch-row{display:flex;align-items:center;gap:10px;margin:12px 0}
+.switch{position:relative;width:60px;height:32px;flex-shrink:0}
+.switch input{opacity:0;width:0;height:0;margin:0}
+.slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#666;border-radius:32px;transition:.3s}
+.slider:before{position:absolute;content:"";height:24px;width:24px;left:4px;bottom:4px;background:white;border-radius:50%;transition:.3s}
+input:checked + .slider{background:#2b78e4}
+input:checked + .slider:before{transform:translateX(28px)}
+/* Toast 提示框样式 */
+#toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.85);padding:12px 24px;border-radius:8px;font-size:16px;color:#fff;opacity:0;pointer-events:none;transition:opacity 0.3s;z-index:999;text-align:center}
+#toast.show{opacity:1}
+/* 分割线 */
+.divider{height:2px;background:#333;margin:30px 0 20px 0;border-radius:2px}
+.section-title{font-size:20px;font-weight:bold;color:#4da6ff;margin-bottom:10px;text-align:center}
+#p-result{color:#00ff88;font-size:26px;font-weight:bold;text-align:center;margin:15px 0;min-height:35px;}
+#p-detail{color:#aaa;font-size:14px;text-align:center;margin-bottom:10px;}
+</style>
+</head>
+<body>
+<!-- ================= 计时计价模块 ================= -->
+<div>开始时间（例 19.50 或 19:50）</div>
+<input type="text" id="start" inputmode="decimal" placeholder="19.50">
+<div>结束时间（支持跨凌晨，输 5 代表 5点）</div>
+<input type="text" id="end" inputmode="decimal" placeholder="11.35">
+<div class="switch-row">
+  <label class="switch">
+    <input type="checkbox" id="isFirst">
+    <span class="slider"></span>
+  </label>
+  <span>✅ 本次是【首点】，不选就是续点</span>
+</div>
+<button onclick="calcOnce()">计算本次，累加</button>
+<button class="danger" onclick="resetAll()">全部清空重新开始</button>
+<div id="log"></div>
+<div class="result">总点数：0.00，合计金额：0.00 元</div>
+
+<!-- ================= 分割线 ================= -->
+<div class="divider"></div>
+
+<!-- ================= 点位换算模块 ================= -->
+<div class="section-title">⚡ 点位快速报价器</div>
+<div>输入点数（如 1, 2, 1.5, 2.5）</div>
+<input type="text" id="p-input" inputmode="decimal" placeholder="1.5">
+<div class="switch-row">
+  <label class="switch">
+    <input type="checkbox" id="p-isFirst">
+    <span class="slider"></span>
+  </label>
+  <span>✅ 包含【首点】价格，不选则全按续点算</span>
+</div>
+<button class="green" onclick="calcPointQuote()">换算金额</button>
+
+<div id="p-detail"></div>
+<div id="p-result"></div>
+
+
+<!-- 提示框容器 -->
+<div id="toast"></div>
+
+<script>
+// ================= 价格配置区（单位：元） =================
+const PRICE = {
+  firstHalf: 200, // 首点 0.5点 的价格
+  firstFull: 300, // 首点 1点 的价格
+  contHalf: 100,  // 续点 0.5点 的价格
+  contFull: 200   // 续点 1点 的价格
+};
+// ==========================================================
+
+let totalPoint = 0;
+let totalMoney = 0;
+let logText = "";
+const logDom = document.getElementById('log');
+const resDom = document.querySelector('.result');
+
+// 轻提示 Toast
+function showToast(msg) {
+  const toast = document.getElementById('toast');
+  toast.innerText = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2000);
+}
+
+// 临时缓存
+function saveCache() {
+  sessionStorage.setItem("tPoint", totalPoint);
+  sessionStorage.setItem("tMoney", totalMoney);
+  sessionStorage.setItem("tLog", logText);
+}
+function loadCache() {
+  if(sessionStorage.getItem("tPoint")) totalPoint = parseFloat(sessionStorage.getItem("tPoint"));
+  if(sessionStorage.getItem("tMoney")) totalMoney = parseFloat(sessionStorage.getItem("tMoney"));
+  if(sessionStorage.getItem("tLog")) logText = sessionStorage.getItem("tLog");
+  logDom.innerText = logText;
+  renderResult();
+}
+
+function renderResult(){
+  resDom.innerText = `总点数：${totalPoint.toFixed(2)}，合计金额：${totalMoney.toFixed(2)} 元`;
+}
+
+// 输入框自动格式化
+function normalizeTime(str) {
+  str = str.trim().replace(':', '.');
+  if (!str) return str;
+  
+  if (/^\d+$/.test(str)) {
+      if (str.length === 1) return str + '.00'; 
+      if (str.length === 2) return str + '.00';
+      if (str.length === 3) return str.slice(0, 1) + '.' + str.slice(1); 
+      if (str.length === 4) return str.slice(0, 2) + '.' + str.slice(2); 
+  }
+  if (/^\d{1,2}\.$/.test(str)) {
+      return str + '00';
+  }
+  return str;
+}
+
+function validTime(t){
+  const m = t.match(/^(\d{1,2})\.(\d{1,2})$/);
+  if(!m) return false;
+  const h = +m[1], mi = +m[2];
+  return h >= 0 && h <= 23 && mi >= 0 && mi <= 59;
+}
+
+function dotTimeToMin(dotStr){
+  let [h,m] = dotStr.split('.').map(Number);
+  return h*60 + m;
+}
+function dotToColon(dotStr){
+  return dotStr.replace('.',':');
+}
+function getDurationMin(startStr, endStr){
+  let s = dotTimeToMin(startStr);
+  let e = dotTimeToMin(endStr);
+  let diff = e - s;
+  if(diff < 0) diff += 24*60;
+  return diff;
+}
+function minToHm(totalMin){
+  let h = Math.floor(totalMin / 60);
+  let m = totalMin % 60;
+  if(h === 0) return `${m}分钟`;
+  if(m === 0) return `${h}小时`;
+  return `${h}小时${m}分钟`;
+}
+
+// 🌟 修改了点位计算规则：
+// <15分钟：0点
+// 15~44分钟：0.5点
+// >=45分钟：1点
+function splitToPoints(totalMin){
+  let pointsList = [];
+  let remain = totalMin;
+  while(remain > 0){
+    let seg = Math.min(remain, 60);
+    if(seg < 15){
+      pointsList.push(0); // 不足15分钟不算点
+    }else if(seg < 45){
+      pointsList.push(0.5); // 15分钟及以上，不足45分钟为0.5点
+    }else{
+      pointsList.push(1); // 45分钟及以上为1点
+    }
+    remain -= 60;
+  }
+  return pointsList;
+}
+
+// ================= 计时计算逻辑 =================
+function calcOnce(){
+  let sStr = normalizeTime(document.getElementById('start').value);
+  let eStr = normalizeTime(document.getElementById('end').value);
+  let isFirst = document.getElementById('isFirst').checked;
+  
+  if(!validTime(sStr) || !validTime(eStr)){
+    showToast("格式错了，写成 19.50 或 5");
+    return;
+  }
+  let durMin = getDurationMin(sStr, eStr);
+  if(durMin === 0){
+    showToast("起止时间相同");
+    return;
+  }
+  
+  let durText = minToHm(durMin);
+  let pointList = splitToPoints(durMin);
+  let addTotalPoint = 0;
+  let addTotalMoney = 0;
+  let firstSeg = isFirst;
+  
+  for(let p of pointList){
+    if(p === 0) continue;
+    addTotalPoint += p;
+    
+    if(firstSeg){
+      if(p === 0.5) addTotalMoney += PRICE.firstHalf;
+      else if(p === 1) addTotalMoney += PRICE.firstFull;
+      firstSeg = false; 
+    }else{
+      if(p === 0.5) addTotalMoney += PRICE.contHalf;
+      else if(p === 1) addTotalMoney += PRICE.contFull;
+    }
+  }
+  
+  let showStart = dotToColon(sStr);
+  let showEnd = dotToColon(eStr);
+  totalPoint += addTotalPoint;
+  totalMoney += addTotalMoney;
+  
+  const line = `【${isFirst?'首点':'续点'}】 ${showStart} → ${showEnd}\n时长 ${durText} | 本次 ${addTotalPoint}点 | +${addTotalMoney.toFixed(2)}元\n`;
+  logText = line + logText; 
+  
+  logDom.innerText = logText;
+  renderResult();
+  saveCache();
+  
+  // 只清空时间，保留开关状态
+  document.getElementById('start').value = '';
+  document.getElementById('end').value = '';
+  
+  // 重新定位到开始时间输入框，保持键盘弹出状态
+  document.getElementById('start').focus();
+
+  showToast("计算完成，已累加");
+}
+
+function resetAll(){
+  if(!confirm("确定清空全部记录？不能恢复！")) return;
+  totalPoint = 0;
+  totalMoney = 0;
+  logText = '';
+  logDom.innerText = '';
+  renderResult();
+  saveCache();
+}
+
+// ================= 点位报价逻辑 =================
+function calcPointQuote() {
+  let pStr = document.getElementById('p-input').value.trim();
+  let isFirst = document.getElementById('p-isFirst').checked;
+  let p = parseFloat(pStr);
+
+  if (isNaN(p) || p <= 0) {
+    showToast("请输入正确的点数（如1.5）");
+    return;
+  }
+  if (p * 2 % 1 !== 0) {
+    showToast("点数必须是0.5的倍数");
+    return;
+  }
+
+  let segments = [];
+  let remain = p;
+  while (remain >= 1) {
+    segments.push(1);
+    remain -= 1;
+  }
+  if (remain > 0) {
+    segments.push(remain); 
+  }
+
+  let totalMoney = 0;
+  let firstSeg = isFirst;
+  let detailHtml = [];
+
+  for (let seg of segments) {
+    if (firstSeg) {
+      if (seg === 0.5) {
+        totalMoney += PRICE.firstHalf;
+        detailHtml.push(`首点0.5点(${PRICE.firstHalf}元)`);
+      } else {
+        totalMoney += PRICE.firstFull;
+        detailHtml.push(`首点1点(${PRICE.firstFull}元)`);
+      }
+      firstSeg = false; 
+    } else {
+      if (seg === 0.5) {
+        totalMoney += PRICE.contHalf;
+        detailHtml.push(`续点0.5点(${PRICE.contHalf}元)`);
+      } else {
+        totalMoney += PRICE.contFull;
+        detailHtml.push(`续点1点(${PRICE.contFull}元)`);
+      }
+    }
+  }
+
+  document.getElementById('p-detail').innerText = detailHtml.join(' + ');
+  document.getElementById('p-result').innerText = `合计：${totalMoney.toFixed(2)} 元`;
+}
+
+// 页面加载时读取临时缓存
+loadCache();
+renderResult();
+</script>
+</body>
+</html>
